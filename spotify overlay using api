@@ -1,0 +1,469 @@
+this a source spotify overlay poor gemini
+
+-- language: Luau, file: SpotifyOverlayLyricsStandalone.lua, target: Roblox executor
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+
+local USER_ID = "1136292321344893010"
+local LANYARD_URL = ("https://api.lanyard.rest/v1/users/%s"):format(USER_ID)
+local LRCLIB_GET = "https://lrclib.net/api/get"
+local LRCLIB_SEARCH = "https://lrclib.net/api/search"
+local POLL_INTERVAL = 3
+
+local DIR_PATH = "spotifylove"
+local OFFSET_MS = -150
+
+local function get_request_fn()
+	return (syn and syn.request) or http_request or request or (fluxus and fluxus.request)
+end
+
+local function http_get(url, headers)
+	local req = get_request_fn()
+	if req then
+		local ok, res = pcall(req, {
+			Url = url,
+			Method = "GET",
+			Headers = headers or { ["User-Agent"] = "truongsense-lanyard-lrclib/1.0" },
+		})
+		if ok and res and (res.StatusCode == 200 or res.StatusCode == nil) then
+			return res.Body
+		end
+	end
+	local ok, body = pcall(function()
+		return game:HttpGet(url)
+	end)
+	return ok and body or nil
+end
+
+local function url_encode(str)
+	return (tostring(str):gsub("([^%w%-_%.~])", function(c)
+		return ("%%%02X"):format(string.byte(c))
+	end))
+end
+
+local function ensure_dir(path)
+	if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(path) then
+		pcall(makefolder, path)
+	end
+end
+
+local function delete_file_safe(path)
+	if path and type(delfile) == "function" and type(isfile) == "function" and isfile(path) then
+		pcall(delfile, path)
+	end
+end
+
+local function sanitize_id(raw)
+	local s = tostring(raw or "cover"):gsub("[^%w_%-]", "_")
+	if #s > 32 then
+		s = s:sub(1, 32)
+	end
+	return s
+end
+
+local function format_mm_ss(ms)
+	local total_sec = math.max(0, math.floor(ms / 1000))
+	local mins = math.floor(total_sec / 60)
+	local secs = total_sec % 60
+	return ("%d:%02d"):format(mins, secs)
+end
+
+local parent = (gethui and gethui()) or Players.LocalPlayer:WaitForChild("PlayerGui")
+local GUI_NAME = "StandaloneSpotifyLyrics_Stable"
+if parent:FindFirstChild(GUI_NAME) then
+	parent[GUI_NAME]:Destroy()
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = GUI_NAME
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 60
+gui.Parent = parent
+
+local card = Instance.new("Frame")
+card.Name = "LyricsCard"
+card.Size = UDim2.fromOffset(330, 136)
+card.Position = UDim2.new(0.5, -165, 1, -152)
+card.BackgroundColor3 = Color3.fromRGB(22, 18, 20)
+card.BackgroundTransparency = 0.08
+card.BorderSizePixel = 0
+card.Visible = false
+card.ClipsDescendants = true
+card.Parent = gui
+Instance.new("UICorner", card).CornerRadius = UDim.new(0, 10)
+
+local cover = Instance.new("ImageLabel")
+cover.Size = UDim2.fromOffset(42, 42)
+cover.Position = UDim2.fromOffset(8, 8)
+cover.BackgroundColor3 = Color3.fromRGB(34, 30, 34)
+cover.BorderSizePixel = 0
+cover.ScaleType = Enum.ScaleType.Crop
+cover.Parent = card
+Instance.new("UICorner", cover).CornerRadius = UDim.new(0, 6)
+
+local meta_lbl = Instance.new("TextLabel")
+meta_lbl.Size = UDim2.new(1, -62, 0, 16)
+meta_lbl.Position = UDim2.fromOffset(56, 8)
+meta_lbl.BackgroundTransparency = 1
+meta_lbl.Font = Enum.Font.GothamBold
+meta_lbl.TextSize = 11
+meta_lbl.TextTruncate = Enum.TextTruncate.AtEnd
+meta_lbl.TextXAlignment = Enum.TextXAlignment.Left
+meta_lbl.TextColor3 = Color3.fromRGB(244, 244, 246)
+meta_lbl.Parent = card
+
+local time_lbl = Instance.new("TextLabel")
+time_lbl.Size = UDim2.new(1, -62, 0, 13)
+time_lbl.Position = UDim2.fromOffset(56, 24)
+time_lbl.BackgroundTransparency = 1
+time_lbl.Font = Enum.Font.Code
+time_lbl.TextSize = 10
+time_lbl.TextXAlignment = Enum.TextXAlignment.Left
+time_lbl.TextColor3 = Color3.fromRGB(29, 185, 84)
+time_lbl.Text = "0:00/0:00"
+time_lbl.Parent = card
+
+local bar_bg = Instance.new("Frame")
+bar_bg.Size = UDim2.new(1, -62, 0, 3)
+bar_bg.Position = UDim2.fromOffset(56, 42)
+bar_bg.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+bar_bg.BackgroundTransparency = 0.85
+bar_bg.BorderSizePixel = 0
+bar_bg.Parent = card
+Instance.new("UICorner", bar_bg).CornerRadius = UDim.new(1, 0)
+
+local bar_fill = Instance.new("Frame")
+bar_fill.Size = UDim2.fromScale(0, 1)
+bar_fill.BackgroundColor3 = Color3.fromRGB(29, 185, 84)
+bar_fill.BorderSizePixel = 0
+bar_fill.Parent = bar_bg
+Instance.new("UICorner", bar_fill).CornerRadius = UDim.new(1, 0)
+
+local lyrics_viewport = Instance.new("Frame")
+lyrics_viewport.Name = "LyricsViewport"
+lyrics_viewport.Size = UDim2.new(1, -16, 0, 74)
+lyrics_viewport.Position = UDim2.fromOffset(8, 56)
+lyrics_viewport.BackgroundTransparency = 1
+lyrics_viewport.ClipsDescendants = true
+lyrics_viewport.Parent = card
+
+local lyrics_holder = Instance.new("Frame")
+lyrics_holder.Name = "LyricsHolder"
+lyrics_holder.Size = UDim2.new(1, 0, 1, 0)
+lyrics_holder.BackgroundTransparency = 1
+lyrics_holder.Parent = lyrics_viewport
+
+local ROW_HEIGHT = 18
+local VISIBLE_ROWS = 4
+local row_labels = {}
+
+for i = 1, VISIBLE_ROWS do
+	local lbl = Instance.new("TextLabel")
+	lbl.Name = "Row_" .. i
+	lbl.Size = UDim2.new(1, 0, 0, ROW_HEIGHT)
+	lbl.Position = UDim2.fromOffset(0, (i - 1) * ROW_HEIGHT)
+	lbl.BackgroundTransparency = 1
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextSize = 11
+	lbl.TextTruncate = Enum.TextTruncate.AtEnd
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextColor3 = Color3.fromRGB(245, 240, 240)
+	lbl.TextTransparency = 0.65
+	lbl.Parent = lyrics_holder
+	row_labels[i] = lbl
+end
+
+local dragging, drag_start, start_pos = false, nil, nil
+card.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		dragging = true
+		drag_start = input.Position
+		start_pos = card.Position
+	end
+end)
+UserInputService.InputChanged:Connect(function(input)
+	if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+		local delta = input.Position - drag_start
+		card.Position = UDim2.new(start_pos.X.Scale, start_pos.X.Offset + delta.X, start_pos.Y.Scale, start_pos.Y.Offset + delta.Y)
+	end
+end)
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		dragging = false
+	end
+end)
+
+local last_art_key = nil
+local current_cover_file = nil
+local art_seq = 0
+local art_busy = false
+
+local function cleanup_old_covers(keep_path)
+	if type(listfiles) ~= "function" then
+		return
+	end
+	local ok, files = pcall(listfiles, DIR_PATH)
+	if not ok or type(files) ~= "table" then
+		return
+	end
+	for _, f in ipairs(files) do
+		local normalized = tostring(f):gsub("\\", "/")
+		if keep_path == nil or not normalized:find(keep_path, 1, true) then
+			delete_file_safe(f)
+		end
+	end
+end
+
+local function refresh_album_art(url, track_key, force_download)
+	if art_busy or type(url) ~= "string" or url == "" or type(writefile) ~= "function" then
+		return
+	end
+	local art_key = tostring(track_key or "") .. "|" .. url
+	if not force_download and art_key == last_art_key and cover.Image ~= "" then
+		return
+	end
+
+	art_busy = true
+	local bytes = http_get(url)
+	if bytes and #bytes > 0 then
+		ensure_dir(DIR_PATH)
+		art_seq += 1
+		local safe_id = sanitize_id(track_key)
+		local new_path = ("%s/cover_%s_%d.jpg"):format(DIR_PATH, safe_id, art_seq)
+
+		if pcall(writefile, new_path, bytes) then
+			local prev_file = current_cover_file
+			current_cover_file = new_path
+			last_art_key = art_key
+
+			if type(getcustomasset) == "function" then
+				local ok_asset, asset = pcall(getcustomasset, new_path)
+				if ok_asset and type(asset) == "string" and asset ~= "" then
+					cover.Image = asset
+				end
+			end
+
+			task.delay(0.6, function()
+				if prev_file and prev_file ~= current_cover_file then
+					delete_file_safe(prev_file)
+				end
+				cleanup_old_covers(current_cover_file)
+			end)
+		end
+	end
+	art_busy = false
+end
+
+local function parse_lrc(lrc_text)
+	local lines = {}
+	if type(lrc_text) ~= "string" or lrc_text == "" then
+		return lines
+	end
+	for raw_line in lrc_text:gmatch("[^\r\n]+") do
+		local m, s, cs, text = raw_line:match("^%[(%d+):(%d+)%.?(%d*)%]%s*(.*)$")
+		if m and s then
+			local mins = tonumber(m) or 0
+			local secs = tonumber(s) or 0
+			local frac = 0
+			if cs and cs ~= "" then
+				frac = tonumber(cs) / (10 ^ #cs)
+			end
+			local ms = math.floor((mins * 60 + secs + frac) * 1000)
+			local clean = (text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+			if clean ~= "" then
+				table.insert(lines, { time_ms = ms, text = clean })
+			end
+		end
+	end
+	table.sort(lines, function(a, b)
+		return a.time_ms < b.time_ms
+	end)
+	return lines
+end
+
+local function fetch_lrclib(spotify)
+	if type(spotify) ~= "table" then
+		return {}, ""
+	end
+	local track = tostring(spotify.song or "")
+	local artist = tostring(spotify.artist or "")
+	local album = tostring(spotify.album or "")
+	local duration_sec = nil
+	if type(spotify.timestamps) == "table" and spotify.timestamps.start and spotify.timestamps["end"] then
+		duration_sec = math.max(1, math.floor((spotify.timestamps["end"] - spotify.timestamps.start) / 1000))
+	end
+
+	local query = ("%s?track_name=%s&artist_name=%s"):format(LRCLIB_GET, url_encode(track), url_encode(artist))
+	if album ~= "" then
+		query = query .. "&album_name=" .. url_encode(album)
+	end
+	if duration_sec then
+		query = query .. "&duration=" .. tostring(duration_sec)
+	end
+
+	local raw = http_get(query)
+	local decoded = nil
+	if raw then
+		local ok, data = pcall(HttpService.JSONDecode, HttpService, raw)
+		if ok and type(data) == "table" and (data.syncedLyrics or data.plainLyrics) then
+			decoded = data
+		end
+	end
+
+	if not decoded then
+		local search_raw = http_get(("%s?q=%s"):format(LRCLIB_SEARCH, url_encode(track .. " " .. artist)))
+		if search_raw then
+			local ok, list = pcall(HttpService.JSONDecode, HttpService, search_raw)
+			if ok and type(list) == "table" then
+				for _, item in ipairs(list) do
+					if type(item) == "table" and item.syncedLyrics and item.syncedLyrics ~= "" then
+						decoded = item
+						break
+					end
+				end
+				if not decoded and #list > 0 then
+					decoded = list[1]
+				end
+			end
+		end
+	end
+
+	if not decoded then
+		return {}, ""
+	end
+	return parse_lrc(decoded.syncedLyrics), tostring(decoded.plainLyrics or "")
+end
+
+local spotify_data = nil
+local synced_lines = {}
+local plain_lyrics = ""
+local current_track_key = ""
+local last_idx = -999
+local scroll_tween = nil
+local scroll_info = TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+
+local function pick_line_index(lines, elapsed_ms)
+	local idx = 1
+	for i = 1, #lines do
+		if elapsed_ms >= lines[i].time_ms then
+			idx = i
+		else
+			break
+		end
+	end
+	return idx
+end
+
+RunService.RenderStepped:Connect(function(dt)
+	if not spotify_data or not card.Visible then
+		return
+	end
+	local ts = spotify_data.timestamps
+	if type(ts) ~= "table" or not ts.start then
+		return
+	end
+
+	local now_ms = os.time() * 1000
+	local elapsed_ms = math.max(0, (now_ms - ts.start) + OFFSET_MS)
+	local end_ms = ts["end"] or (ts.start + 1000)
+	local total_ms = math.max(1, end_ms - ts.start)
+	local clamped_elapsed = math.min(elapsed_ms, total_ms)
+
+	bar_fill.Size = UDim2.fromScale(math.clamp(clamped_elapsed / total_ms, 0, 1), 1)
+	time_lbl.Text = ("%s/%s"):format(format_mm_ss(clamped_elapsed), format_mm_ss(total_ms))
+
+	if #synced_lines > 0 then
+		local idx = pick_line_index(synced_lines, elapsed_ms)
+		if idx ~= last_idx then
+			last_idx = idx
+			if scroll_tween then
+				scroll_tween:Cancel()
+			end
+			lyrics_holder.Position = UDim2.fromOffset(0, -ROW_HEIGHT)
+			scroll_tween = TweenService:Create(lyrics_holder, scroll_info, {
+				Position = UDim2.fromOffset(0, 0),
+			})
+			scroll_tween:Play()
+		end
+
+		local center_slot = 2
+		for slot = 1, VISIBLE_ROWS do
+			local line_idx = idx + (slot - center_slot)
+			local lbl = row_labels[slot]
+			local entry = synced_lines[line_idx]
+
+			if entry then
+				lbl.Text = entry.text
+				local dist = math.abs(slot - center_slot)
+				local target_transparency = (dist == 0) and 0.04 or (dist == 1 and 0.45 or 0.76)
+				lbl.TextColor3 = (dist == 0) and Color3.fromRGB(29, 185, 84) or Color3.fromRGB(225, 215, 218)
+				lbl.TextSize = (dist == 0) and 12 or 10.5
+				lbl.TextTransparency = lbl.TextTransparency + (target_transparency - lbl.TextTransparency) * math.clamp(dt * 12, 0, 1)
+			else
+				lbl.Text = ""
+				lbl.TextTransparency = 1
+			end
+		end
+	else
+		for i = 1, VISIBLE_ROWS do
+			local lbl = row_labels[i]
+			lbl.Text = (i == 2) and (plain_lyrics ~= "" and plain_lyrics:match("[^\r\n]+") or "No lyrics on LRCLIB") or ""
+			lbl.TextTransparency = (i == 2) and 0.15 or 1
+		end
+		lyrics_holder.Position = UDim2.fromOffset(0, 0)
+	end
+end)
+
+task.spawn(function()
+	while gui.Parent do
+		local raw = http_get(LANYARD_URL)
+		if raw then
+			local ok, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+			if ok and type(decoded) == "table" and decoded.success and decoded.data then
+				spotify_data = decoded.data.spotify
+				if spotify_data then
+					meta_lbl.Text = ("%s — %s"):format(tostring(spotify_data.song or "Unknown"), tostring(spotify_data.artist or ""))
+					card.Visible = true
+
+					local track_key = ("%s|%s|%s"):format(
+						tostring(spotify_data.song or ""),
+						tostring(spotify_data.artist or ""),
+						tostring(spotify_data.track_id or "")
+					)
+					local track_changed = track_key ~= current_track_key
+					local art_url = spotify_data.album_art_url
+
+					task.spawn(refresh_album_art, art_url, track_key, track_changed)
+
+					if track_changed then
+						current_track_key = track_key
+						last_idx = -999
+						synced_lines = {}
+						plain_lyrics = ""
+						row_labels[2].Text = "Syncing LRCLIB..."
+						row_labels[2].TextTransparency = 0.2
+						task.spawn(function()
+							local lines, plain = fetch_lrclib(spotify_data)
+							if track_key == current_track_key then
+								synced_lines = lines
+								plain_lyrics = plain
+							end
+						end)
+					end
+				else
+					current_track_key = ""
+					last_art_key = nil
+					last_idx = -999
+					synced_lines = {}
+					plain_lyrics = ""
+					card.Visible = false
+				end
+			end
+		end
+		task.wait(POLL_INTERVAL)
+	end
+end)
