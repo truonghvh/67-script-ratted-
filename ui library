@@ -60,7 +60,7 @@
 
 -- Library init
     getgenv().library = {
-        directory = "priv9",
+        directory = "truongsense",
         folders = {
             "/fonts",
             "/configs",
