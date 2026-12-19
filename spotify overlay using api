@@ -1,5 +1,3 @@
-this a source spotify overlay poor gemini
-
 -- language: Luau, file: SpotifyOverlayLyricsStandalone.lua, target: Roblox executor
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
